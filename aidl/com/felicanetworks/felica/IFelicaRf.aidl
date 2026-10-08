@@ -8,6 +8,6 @@ interface IFelicaRf {
     int close(String packageName, int handle, IBinder callback);
     Bundle transceive(String packageName, int handle, in byte[] commandData, int timeoutMs);
     int cancel(String packageName, int handle);
-    int connect(String packageName, int mode, int options);
+    int connect(String packageName, int handle, int timeoutMs);
     int disconnect(String packageName, int handle);
 }

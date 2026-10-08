@@ -6,6 +6,7 @@
 package org.witaqua.felica;
 
 import android.app.Application;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.RemoteException;
@@ -31,15 +32,39 @@ public final class FelicaService extends Application {
     private static final int STATE_OFF = 1;
     private static final int STATE_ON = 3;
 
+    // com.felicanetworks.felicaextra.FelicaAdapterExtra.STATE_RW_P2P_*.  The
+    // R/W-P2P state has its own range; isEnabled() there compares against 13.
+    private static final int STATE_RW_P2P_OFF = 11;
+    private static final int STATE_RW_P2P_ON = 13;
+
     private static volatile IFelica sBackend;
     private static FelicaAdapterImpl sAdapter;
     private static boolean sRegistrationThreadStarted;
+    private static NfceeAccessControl sAccessControl;
 
     @Override
     public void onCreate() {
         super.onCreate();
         Log.i(TAG, "FelicaService started");
+        sAccessControl = new NfceeAccessControl(this);
         startRegistrationThread();
+    }
+
+    /**
+     * The service is registered under app_api_service, so anything on the
+     * device can look it up and every entry point has to check for itself.
+     * The package name is the caller's own claim, which is why the check
+     * covers both halves: that the uid owns the name, and that the signer
+     * behind it is one felica_access.xml vouches for.
+     */
+    private static void enforceAccess(String packageName) {
+        int uid = Binder.getCallingUid();
+        NfceeAccessControl access = sAccessControl;
+        if (access == null || !access.check(uid, packageName)) {
+            Log.e(TAG, "refused " + packageName + " (uid " + uid + ")");
+            throw new SecurityException(
+                    packageName + " (uid " + uid + ") is not in felica_access.xml");
+        }
     }
 
     static synchronized void startRegistrationThread() {
@@ -209,18 +234,21 @@ public final class FelicaService extends Application {
 
         @Override
         public IFelicaSe getFelicaSeInterface(String packageName) {
+            enforceAccess(packageName);
             Log.i(TAG, "getFelicaSeInterface: " + packageName);
             return mSe;
         }
 
         @Override
         public IFelicaRf getFelicaRfInterface(String packageName) {
+            enforceAccess(packageName);
             Log.i(TAG, "getFelicaRfInterface: " + packageName);
             return mRf;
         }
 
         @Override
         public IFelicaAdapterExtra getFelicaAdapterExtraInterface(String packageName) {
+            enforceAccess(packageName);
             Log.i(TAG, "getFelicaAdapterExtraInterface: " + packageName);
             return mExtra;
         }
@@ -253,9 +281,15 @@ public final class FelicaService extends Application {
             return intCall(backend -> backend.cancelSe(packageName, handle));
         }
 
+        // The int is the handle open() returned (FelicaSeController.connect
+        // passes mOpenHandle), not a mode.  connect is where the wired
+        // connection to the element is made, and disconnect where it is torn
+        // down again; Mobile FeliCa goes through disconnect -> connect on
+        // every reset and around each online (TCAP) exchange, so this has to
+        // reach the backend rather than report success on its own.
         @Override
-        public int connect(String packageName, int mode) {
-            return ERROR_NONE;
+        public int connect(String packageName, int handle) {
+            return intCall(backend -> backend.connectSe(packageName, handle));
         }
 
         @Override
@@ -292,8 +326,8 @@ public final class FelicaService extends Application {
         }
 
         @Override
-        public int connect(String packageName, int mode, int options) {
-            return intCall(backend -> backend.connectRf(packageName, mode, options));
+        public int connect(String packageName, int handle, int timeoutMs) {
+            return intCall(backend -> backend.connectRf(packageName, handle, timeoutMs));
         }
 
         @Override
@@ -320,8 +354,13 @@ public final class FelicaService extends Application {
 
         @Override
         public int getRwP2pState() {
-            int state = intCall(IFelica::getRwP2pState);
-            return state > 0 ? state : STATE_ON;
+            // The stock service reports R/W-P2P on only while NFC itself is
+            // on, and in the 11..14 range, not the adapter's 1..4.
+            if (intCall(IFelica::getState) != STATE_ON) {
+                return STATE_RW_P2P_OFF;
+            }
+            return intCall(IFelica::getRwP2pState) == STATE_ON
+                    ? STATE_RW_P2P_ON : STATE_RW_P2P_OFF;
         }
 
         @Override
