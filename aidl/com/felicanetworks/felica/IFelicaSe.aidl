@@ -8,6 +8,6 @@ interface IFelicaSe {
     int close(String packageName, int handle, IBinder callback);
     Bundle transceive(String packageName, int handle, in byte[] commandApdu, int timeoutMs);
     int cancel(String packageName, int handle);
-    int connect(String packageName, int mode);
+    int connect(String packageName, int handle);
     int disconnect(String packageName, int handle);
 }
